@@ -133,6 +133,24 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&run_fuzz_tests.step);
     }
 
+    // P4 wire response tests (op2/op3/op4 byte-for-byte against Frost Parity)
+    const wire_wasm_lib = b.createModule(.{
+        .root_source_file = b.path("src/wire_wasm.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    wire_wasm_lib.addImport("bsvz", bsvz_mod);
+    const wire_wasm_mod = b.createModule(.{
+        .root_source_file = b.path("tests/wire_wasm_test.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    wire_wasm_mod.addImport("wire_wasm", wire_wasm_lib);
+    wire_wasm_mod.addImport("bsvz", bsvz_mod);
+    const wire_wasm_tests = b.addTest(.{ .root_module = wire_wasm_mod });
+    const run_wire_wasm_tests = b.addRunArtifact(wire_wasm_tests);
+    test_step.dependOn(&run_wire_wasm_tests.step);
+
     // ── WebAssembly module (wasm32-freestanding, browser + Node)
     const wasm_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
     const wasm_mod = b.createModule(.{
@@ -160,6 +178,9 @@ pub fn build(b: *std.Build) void {
         "frost_aggregate",
         "frost_verify",
         "frost_reconstruct",
+        "frost_wire_verify_sig_share",
+        "frost_wire_vss_verify",
+        "frost_wire_hash",
         "frost_dkg_part1",
         "frost_dkg_part2",
         "frost_dkg_part3",

@@ -29,7 +29,7 @@ function tamper(buf, idx = 0) {
   return t;
 }
 
-assert(frost.version() === '0.1.0-wasm1', 'version');
+assert(frost.version() === '0.1.0-wasm2', 'version');
 
 frost.seed(); // exercises the host-entropy path
 
@@ -263,6 +263,15 @@ assert(keypackage.length === KEYPACKAGE, 'dkg keypackage length');
 assert(pkp.length > 0, 'dkg public key package length');
 
 // --- Error handling ---------------------------------------------------------
+
+try {
+  // rc=23 is a REAL error, not an identifiable abort: the wrapper must read
+  // frost_out_err() first instead of treating every rc>0 as cheaters.
+  frost.dkgPart2(parts[0].secret, new Uint8Array(2)); // count=0 broadcasts
+  assert(false, 'dkgPart2 with no packages should throw');
+} catch (e) {
+  assert(e.code === ErrorCode.INCORRECT_NUMBER_OF_PACKAGES, 'dkgPart2 masks error 23 as abort');
+}
 
 try {
   frost.keygen(1, 3); // t < 2

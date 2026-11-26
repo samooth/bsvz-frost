@@ -30,8 +30,8 @@ boundary.
 |---------|-----------|
 | Memory | `frost_alloc` / `frost_dealloc` — JS allocates inputs, writes bytes, frees them |
 | Results | Single global out-slot read via `frost_out_ptr` / `frost_out_len` / `frost_out_err` |
-| Status | Each op returns `i32`: `0` = ok, `< 0` = error code, `> 0` = cheater count (DKG) |
-| Errors | Stable numeric `WasmError` codes shared with the JS `ErrorCode` table |
+| Status | Each op returns `i32`: `0` = ok, positive = `WasmError` code, `> 0` = cheater count (DKG). The three P4 wire ops return a wire status `0..4` instead. |
+| Errors | Stable numeric `WasmError` codes shared with the JS `ErrorCode` table; wire statuses are a separate, documented namespace |
 | Entropy | Host writes 64 bytes through `frost_seed_buffer`, then calls `frost_seed(len)` |
 
 The ABI is stable across the 0.1.x series: existing error codes are **never
@@ -145,7 +145,7 @@ argument draws 64 bytes from the host CSPRNG.
 
 | Export | Signature (conceptual) | In → Out |
 |--------|------------------------|----------|
-| `frost_version` | `() → [*:0]const u8` | Version string, e.g. `0.1.0-wasm1`. |
+| `frost_version` | `() → [*:0]const u8` | Version string, e.g. `0.1.0-wasm2`. |
 | `frost_keygen` | `(t, n) i32` | — → `[count u16][count × SecretShare][PublicKeyPackage]` (ids are `1..n`). |
 | `frost_keypackage_from_share` | `(ptr, len) i32` | SecretShare → KeyPackage(132). |
 | `frost_round1_commit` | `(ptr, len) i32` | KeyPackage(132) → Nonces(64) ‖ Commitments(66). |
@@ -156,6 +156,30 @@ argument draws 64 bytes from the host CSPRNG.
 | `frost_dkg_part1` | `(id, t, n) i32` | — → `[secret_len u16][secret][broadcast]`. |
 | `frost_dkg_part2` | `(secret, broadcasts) i32` | own secret ‖ n−1 broadcasts (self excluded) → success blob or cheater list (`rc > 0`). |
 | `frost_dkg_part3` | `(secret2, r1, r2) i32` | own secret2 ‖ r1 (self excluded) ‖ r2 keyed by **sender** (self excluded) → KeyPackage ‖ PublicKeyPackage, or cheater list (`rc > 0`). |
+| `frost_wire_verify_sig_share` | `(req_ptr, req_len) i32` | Frost Parity P4 opcode 2: full 392-byte request → 40-byte status response. |
+| `frost_wire_vss_verify` | `(req_ptr, req_len) i32` | P4 opcode 3: full 160-byte request → 40-byte status response. |
+| `frost_wire_hash` | `(req_ptr, req_len) i32` | P4 opcode 4: full 56/248-byte request → 64-byte hash response (40-byte status on failure). |
+
+### P4 wire exports (ABI exception)
+
+The three `frost_wire_*` exports implement the Frost Parity P4 wire contract
+(`contracts/wasm_exports.md`, schema hash `0x1c98f6fcad78cf6c`). They are
+additive and **do not renumber `WasmError`**, but they deliberately differ from
+the other operations in two ways:
+
+1. The returned `i32` and `frost_out_err()` carry a **wire status**, not a
+   `WasmError`: `0` = OK, `1` = verify_fail, `2` = malformed,
+   `3` = unsupported_op, `4` = unsupported_label.
+2. The out-slot always holds a **complete wire response** — 40 bytes for
+   status ops, 64 bytes for hash ops — including on failure, so negative
+   vectors can be compared byte-for-byte. The response echoes the request
+   opcode and sets flags bit0.
+
+Validation is fail-closed and ordered as in the spec: header (magic, versions,
+header length, schema hash, flags, CRC, `total_len == req_len`), expected opcode,
+refs (8-byte aligned, after the fixed area, in bounds), canonical SEC1/scalar
+encodings, then the cryptographic check. `frost_verify` (by fields) is
+unchanged.
 
 `mode` for `frost_aggregate`: `0` = cheater detection disabled, `1` = first
 cheater, `2` = all cheaters (any other value falls back to `0`).

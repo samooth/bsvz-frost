@@ -9,6 +9,10 @@
 //!             are in the out-slot; JS must copy before the next op
 //!             overwrites them. On identifiable abort: the out-slot contains
 //!             [count u16][count x id32] and out_err stays 0.
+//!   Wire ops: frost_wire_verify_sig_share / frost_wire_vss_verify /
+//!             frost_wire_hash return a P4 wire status (0..4) instead, and
+//!             frost_out_err mirrors that status (documented ABI exception).
+//!             Their out-slot always holds a complete 40/64-byte wire response.
 //!
 //! Error codes are a stable ABI shared with the JS package (ErrorCode table
 //! in the JS API). Never renumber existing codes; only append new ones.
@@ -23,6 +27,7 @@ const aggregate = @import("aggregate.zig");
 const dkg = @import("dkg.zig");
 const field = @import("field.zig");
 const group = @import("group.zig");
+const wire_wasm = @import("wire_wasm.zig");
 
 // Wasm allocator: WasmAllocator over memory.grow; requires -fsingle-threaded.
 var wasm_allocator = std.heap.wasm_allocator;
@@ -94,6 +99,8 @@ fn toWasm(err: anyerror) i32 {
         FrostError.IncorrectPackage => @intFromEnum(WasmError.incorrect_package),
         FrostError.PackageNotFound => @intFromEnum(WasmError.package_not_found),
         FrostError.InvalidProofOfKnowledge => @intFromEnum(WasmError.invalid_proof_of_knowledge),
+        // FrostError.OutOfMemory is the same error value as error.OutOfMemory,
+        // so std allocator failures also land in OUT_OF_MEMORY (28).
         FrostError.OutOfMemory => @intFromEnum(WasmError.out_of_memory),
         // std crypto errors (Secp256k1.fromSec1, Scalar.fromBytes, …)
         error.InvalidEncoding => @intFromEnum(WasmError.deserialization_failed),
@@ -117,7 +124,7 @@ fn out_set(bytes: []const u8, err: i32) void {
     out_err = err;
     if (bytes.len == 0) return;
     out_data = wasm_allocator.dupe(u8, bytes) catch {
-        out_err = @intFromEnum(WasmError.randomness_error);
+        out_err = @intFromEnum(WasmError.out_of_memory);
         return;
     };
 }
@@ -182,7 +189,7 @@ export fn frost_out_err() i32 {
 
 /// Module protocol version string (null-terminated C string).
 export fn frost_version() [*:0]const u8 {
-    return "0.1.0-wasm1";
+    return "0.1.0-wasm2";
 }
 
 // DKG package cleanup helpers. dkg.zig allocates heap fields with
@@ -436,7 +443,8 @@ export fn frost_aggregate(
     return 0;
 }
 
-/// Verify: in = VerifyingKey(33) + message + Signature(65) → 0=valid, <0=error
+/// Verify: in = VerifyingKey(33) + message + Signature(65) → 0=valid,
+/// positive WasmError code on failure (no result bytes in the out-slot).
 export fn frost_verify(
     vk_ptr: [*]const u8,
     vk_len: usize,
@@ -464,6 +472,44 @@ export fn frost_verify(
     };
     out_set(&.{}, 0);
     return 0;
+}
+
+// --- Frost Parity P4 wire exports (opcodes 2, 3 and 4) ----------------------
+//
+// These three differ from the operations above on purpose: the return value
+// and `frost_out_err` carry a P4 wire status (0..4), not a WasmError, and the
+// out-slot always contains a complete wire response (40 B status / 64 B hash)
+// so negative cases can be compared byte-for-byte as well. `frost_verify`
+// above is the original by-fields operation and is intentionally unchanged.
+
+// Wire statuses are 0..4 (u32 enum) but the module ABI uses i32 returns.
+fn wireStatus(status: wire_wasm.Status) i32 {
+    return @intCast(@intFromEnum(status));
+}
+
+/// Opcode 2: full 392-byte wire request → 40-byte status response.
+export fn frost_wire_verify_sig_share(req_ptr: [*]const u8, req_len: usize) i32 {
+    const result = wire_wasm.verifySigShare(req_ptr[0..req_len]);
+    const status = wireStatus(result.status);
+    out_set(result.bytes[0..result.len], status);
+    return status;
+}
+
+/// Opcode 3: full 160-byte wire request → 40-byte status response.
+export fn frost_wire_vss_verify(req_ptr: [*]const u8, req_len: usize) i32 {
+    const result = wire_wasm.vssVerify(req_ptr[0..req_len]);
+    const status = wireStatus(result.status);
+    out_set(result.bytes[0..result.len], status);
+    return status;
+}
+
+/// Opcode 4: full 56/248-byte wire request → 64-byte hash response on success,
+/// 40-byte status response for unsupported label / malformed input.
+export fn frost_wire_hash(req_ptr: [*]const u8, req_len: usize) i32 {
+    const result = wire_wasm.hash(req_ptr[0..req_len]);
+    const status = wireStatus(result.status);
+    out_set(result.bytes[0..result.len], status);
+    return status;
 }
 
 /// Reconstruct: in = [count u16][count x KeyPackage(132)] → out = SigningKey(32)
@@ -802,8 +848,8 @@ export fn frost_dkg_part2(
             }
             const owned = buf.toOwnedSlice(wasm_allocator) catch {
                 wasm_allocator.free(ids);
-                out_set(&.{}, @intFromEnum(WasmError.randomness_error));
-                return @intFromEnum(WasmError.randomness_error);
+                out_set(&.{}, @intFromEnum(WasmError.out_of_memory));
+                return @intFromEnum(WasmError.out_of_memory);
             };
             wasm_allocator.free(ids);
             // Identifiable abort: rc = cheater count; out_err stays 0 so the
@@ -960,8 +1006,8 @@ export fn frost_dkg_part3(
             }
             const owned = buf.toOwnedSlice(wasm_allocator) catch {
                 wasm_allocator.free(ids);
-                out_set(&.{}, @intFromEnum(WasmError.randomness_error));
-                return @intFromEnum(WasmError.randomness_error);
+                out_set(&.{}, @intFromEnum(WasmError.out_of_memory));
+                return @intFromEnum(WasmError.out_of_memory);
             };
             wasm_allocator.free(ids);
             // Identifiable abort: rc = cheater count; out_err stays 0 so the

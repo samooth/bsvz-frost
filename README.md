@@ -22,6 +22,7 @@ This is a port of [ZcashFoundation/frost-secp256k1](https://github.com/ZcashFoun
 - **Zcash Interop**: Byte-for-byte compatible with `ZcashFoundation/frost-secp256k1` (RFC 9380 `hash_to_field` hashing), proven by official test-vector tests (signing and DKG)
 - **BSV-Ready**: Uses secp256k1 and SHA-256, the same primitives as Bitcoin SV
 - **WebAssembly / JS**: `zig build wasm` produces a `wasm32-freestanding` module for browsers and Node; the `js/` package wraps it with a typed `createFrost` API
+- **Frost Parity P4 wire exports**: `frost_wire_verify_sig_share`, `frost_wire_vss_verify` and `frost_wire_hash` emit the same byte-for-byte responses as the Zig/Rust parity engines (opcodes 2–4)
 
 ## Architecture
 
@@ -41,6 +42,7 @@ src/
   aggregate.zig   -- Signature aggregation with optional cheater detection
   signature.zig   -- Schnorr signature (R, z) type
   wasm.zig        -- WebAssembly ABI (browser/Node); see docs/09-webassembly.md
+  wire_wasm.zig   -- Frost Parity P4 wire responses (op2/op3/op4)
   demo.zig        -- CLI demo: 3-of-5 trusted dealer + full signing flow
   tests.zig       -- Comprehensive unit tests
 tests/
@@ -51,6 +53,7 @@ tests/
   dkg_test.zig      -- Functional DKG: 3-party flow + threshold sign
   dkg_vector_test.zig -- Interop: official Zcash vectors_dkg.json
   fuzz_test.zig    -- 3 fuzz targets (deserializers, hashes, scalar ops)
+  wire_wasm_test.zig -- P4 wire exports: byte-for-byte Frost Parity vectors
 js/
   index.js         -- createFrost JS API over the wasm module
   index.d.ts       -- TypeScript declarations

@@ -50,7 +50,7 @@ Type aliases (`Identifier`, `KeyPackage`, `Signature`, …) are all
 | Method | Description |
 |--------|-------------|
 | `seed(entropy?)` | Seed the module CSPRNG (64 random bytes by default). Call once before crypto ops. |
-| `version()` | Module protocol version string (e.g. `"0.1.0-wasm1"`). |
+| `version()` | Module protocol version string (e.g. `"0.1.0-wasm2"`). |
 | `raw` | Underlying `WebAssembly.Exports`, for low-level use. |
 | `memView()` | Current view of linear memory (re-fetch after `alloc` — the buffer can grow). |
 | `alloc(len)` / `free(ptr, len)` | Manual linear-memory allocation. |
@@ -121,6 +121,23 @@ const { keypackage, publicKeyPackage } = frost.dkgPart3(secret2, r1Blob, r2Blob)
 
 All participants must end up with the same `publicKeyPackage`.
 
+### Frost Parity P4 wire exports
+
+`wireVerifySigShare`, `wireVssVerify` and `wireHash` take a **complete P4 wire
+request** (`Uint8Array`) and return `{ status, err, response }`:
+
+```js
+const { status, response } = frost.wireHash(wireRequestBytes);
+// status/err: 0=OK, 1=verify_fail, 2=malformed, 3=unsupported_op, 4=unsupported_label
+// response: full wire response bytes (40 B status or 64 B hash), already copied
+```
+
+These statuses are **not** `FrostError` codes and do not throw on verification
+failure — the negative case is a normal response that can be compared
+byte-for-byte. `frost.raw.frost_wire_*` is available for low-level use; see
+[09-webassembly.md](09-webassembly.md) § "P4 wire exports" for the request
+layouts and the frozen wire schema hash.
+
 ## Errors
 
 Every failed wasm call throws a `FrostError` (subclass of `Error`) with a
@@ -159,8 +176,8 @@ instance — create one `FrostApi` per session if you need isolated state.
 
 ## Smoke test
 
-`npm test` runs `run-node.mjs`, which exercises the full protocol end-to-end
-against the freshly built module:
+`npm test` rebuilds the wasm and runs `run-node.mjs` plus `run-wire.mjs`. The
+first exercises the full protocol end-to-end against the freshly built module:
 
 1. Seed, trusted-dealer `keygen(2, 3)`, derive key packages.
 2. Round 1 commitments → signing package → round 2 shares → aggregate →
@@ -170,8 +187,13 @@ against the freshly built module:
 5. Error-code assertions (`INVALID_MIN_SIGNERS`, `DESERIALIZATION_FAILED`,
    `INVALID_SIGNATURE`) and the low-level alloc/free API.
 
+`run-wire.mjs` feeds the six official Frost Parity vectors through the real
+`frost_wire_*` exports and checks the response bytes and `sha256(response)[:12]`
+fingerprints.
+
 Expected output:
 
 ```
 wasm-test OK: FROST protocol round-trips correctly
+wire-test OK: 6 P4 vectors byte-for-byte (status, out-slot, out_err)
 ```

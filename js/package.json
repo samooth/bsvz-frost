@@ -21,7 +21,7 @@
   "scripts": {
     "build": "(cd .. && zig build wasm -Doptimize=ReleaseSmall) && cp ../zig-out/bin/lib/bsvz-frost.wasm ./bsvz_frost.wasm",
     "prepack": "npm run build",
-    "test": "npm run build && node run-node.mjs ./bsvz_frost.wasm"
+    "test": "npm run build && node run-node.mjs ./bsvz_frost.wasm && node run-wire.mjs ./bsvz_frost.wasm"
   },
   "engines": {
     "node": ">=18"

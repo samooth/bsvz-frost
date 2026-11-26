@@ -108,6 +108,19 @@ export interface DkgPart3Result {
 }
 
 /**
+ * Result of a Frost Parity P4 wire export. `status` is a wire status
+ * (0=OK, 1=verify_fail, 2=malformed, 3=unsupported_op, 4=unsupported_label),
+ * mirrored in `err`; never a FrostError ErrorCode. `response` is the complete
+ * out-slot payload (40-byte status or 64-byte hash response) and is already
+ * copied out of linear memory.
+ */
+export interface WireResult {
+  status: number;
+  err: number;
+  response: Uint8Array;
+}
+
+/**
  * High-level synchronous API over the FROST WASM module.
  * All methods complete their WASM call before returning; results are copied
  * out of linear memory into fresh TypedArrays.
@@ -144,6 +157,12 @@ export interface FrostApi {
   dkgPart2(secret: Uint8Array, broadcasts: Uint8Array): Uint8Array;
   /** DKG Part 3: verify shares and produce KeyPackage + PublicKeyPackage; throws IDENTIFIABLE_ABORT on cheaters. */
   dkgPart3(secret2: Uint8Array, r1: Uint8Array, r2: Uint8Array): DkgPart3Result;
+  /** P4 opcode 2: verify a signature share from a complete wire request. */
+  wireVerifySigShare(request: Uint8Array): WireResult;
+  /** P4 opcode 3: verify a secret share against VSS commitments. */
+  wireVssVerify(request: Uint8Array): WireResult;
+  /** P4 opcode 4: H1..H5 from a complete wire request. */
+  wireHash(request: Uint8Array): WireResult;
   /** Raw wasm exports for low-level use. */
   raw: WebAssembly.Exports;
   /** Current linear memory view (re-fetch after alloc: the buffer can grow). */

@@ -229,8 +229,9 @@ export async function createFrost({ wasmBytes } = {}) {
   // Aggregate signature shares into a 65-byte Signature.
   // shares blob: [count u16 BE][count × (id32 ‖ share32)]
   // cheaterMode: 0 = disabled, 1 = first cheater only, 2 = all cheaters.
-  // On identifiable abort the WASM layer returns a positive cheater count;
-  // this wrapper converts it into a FrostError with IDENTIFIABLE_ABORT.
+  // Cheater detection affects which error is raised (INVALID_SIGNATURE_SHARE
+  // vs INVALID_SIGNATURE); the aggregate export does not return a cheater
+  // list — only the DKG part2/part3 exports carry identifiable-abort ids.
   const aggregate = (signingPackageBytes, sharesBytes, publicKeyPackageBytes, cheaterMode = 0) => {
     const spPtr = allocPtr(signingPackageBytes);
     const sharesPtr = allocPtr(sharesBytes);
@@ -312,8 +313,12 @@ export async function createFrost({ wasmBytes } = {}) {
     memView().set(secretBytes, secretPtr);
     memView().set(broadcastsBytes, bcPtr);
     const rc = m.frost_dkg_part2(secretPtr, secretBytes.length, bcPtr, broadcastsBytes.length);
+    const err = m.frost_out_err();
     m.frost_dealloc(secretPtr, secretBytes.length);
     m.frost_dealloc(bcPtr, broadcastsBytes.length);
+    // Distinguish real errors from identifiable abort BEFORE treating rc>0 as
+    // a cheater count: e.g. INCORRECT_NUMBER_OF_PACKAGES (23) is also rc>0.
+    if (err !== 0) throw frostError(err);
     if (rc > 0) {
       // Identifiable abort: rc = cheater count; out-slot has [count u16][count × id32].
       const out = readOut();
@@ -348,9 +353,11 @@ export async function createFrost({ wasmBytes } = {}) {
     memView().set(r1Bytes, r1Ptr);
     memView().set(r2Bytes, r2Ptr);
     const rc = m.frost_dkg_part3(s2Ptr, secret2Bytes.length, r1Ptr, r1Bytes.length, r2Ptr, r2Bytes.length);
+    const err = m.frost_out_err();
     m.frost_dealloc(s2Ptr, secret2Bytes.length);
     m.frost_dealloc(r1Ptr, r1Bytes.length);
     m.frost_dealloc(r2Ptr, r2Bytes.length);
+    if (err !== 0) throw frostError(err);
     if (rc > 0) {
       const out = readOut();
       const count = (out[0] << 8) | out[1];
@@ -368,6 +375,37 @@ export async function createFrost({ wasmBytes } = {}) {
     const publicKeyPackage = out.slice(KEYPACKAGE_LEN);
     return { keypackage, publicKeyPackage };
   };
+
+  // --- Frost Parity P4 wire exports ----------------------------------------
+  //
+  // These are additive exports using the P4 wire protocol, NOT the FROST
+  // operations above. Their status is a wire status (0=ok, 1=verify_fail,
+  // 2=malformed, 3=unsupported_op, 4=unsupported_label), mirrored in
+  // frost_out_err; the out-slot always holds a full 40/64-byte wire response
+  // even on failure, so negative cases can be compared byte-for-byte.
+  function wireCall(exportName, reqBytes) {
+    if (!(reqBytes instanceof Uint8Array)) {
+      throw new TypeError('bsvz-frost: wire request must be a Uint8Array');
+    }
+    const ptr = m.frost_alloc(reqBytes.length);
+    if (ptr === null) throw new Error('bsvz-frost: alloc failed');
+    try {
+      memView().set(reqBytes, ptr);
+      const status = m[exportName](ptr, reqBytes.length);
+      const err = m.frost_out_err();
+      const outPtr = m.frost_out_ptr();
+      const outLen = m.frost_out_len();
+      // Copy before the next operation clobbers the shared out-slot.
+      const response = new Uint8Array(memView().slice(outPtr, outPtr + outLen));
+      return { status, err, response };
+    } finally {
+      m.frost_dealloc(ptr, reqBytes.length);
+    }
+  }
+
+  const wireVerifySigShare = (req) => wireCall('frost_wire_verify_sig_share', req);
+  const wireVssVerify = (req) => wireCall('frost_wire_vss_verify', req);
+  const wireHash = (req) => wireCall('frost_wire_hash', req);
 
   // --- Lifecycle ------------------------------------------------------------
 
@@ -401,6 +439,10 @@ export async function createFrost({ wasmBytes } = {}) {
     dkgPart1,
     dkgPart2,
     dkgPart3,
+    // Frost Parity P4 wire exports (raw request bytes → wire response).
+    wireVerifySigShare,
+    wireVssVerify,
+    wireHash,
     // Low-level access to raw WASM exports and linear memory.
     raw: m,
     memView,
